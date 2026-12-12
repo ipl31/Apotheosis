@@ -723,11 +723,26 @@ def run_shadow(job: dict, link: Link) -> dict:
             adv = adv_from_job(job, net if policy == "net" else None, link)
         except Exception:  # the advisor is the watcher's: never stop the run over it
             link.log("advisor off: " + traceback.format_exc())
+    perf = None
+    if job.get("performer"):
+        # Ghostlight (`sts_bridge.performer`): an outside director paces the network's decisions. Unlike the HUD it is
+        # not optional once asked for: a stream that loses its pacing would play on unnarrated, so the run stops instead.
+        from .performer import from_job as perf_from_job
+
+        try:
+            perf = perf_from_job(job, net if policy == "net" else None, link)
+        except Exception:  # noqa: BLE001
+            link.log("performer: cannot start: " + traceback.format_exc())
+            if player is not None:
+                player.close()
+            return {"ok": False, "class": "performer", "why": "the performer could not reach its director (agent.log)"}
     result = {"ok": False, "why": "the agent stopped"}
     try:
         result = _play(job, link, sh, taker or choose, taker, hud, out, steps, full, final_act, predicted, player, wtrack,
-                       adv)
+                       adv, perf)
     finally:
+        if perf is not None:
+            perf.finish(result)
         if job.get("resume"):
             # (launch --resume, --resume-save: where the run was joined. Launch prints the result on the terminal, which a
             # streamer may show: no paths here; job.json keeps them.)
@@ -818,7 +833,7 @@ def _search_player(job: dict, net, search_kw: tuple, final_act: bool, stop: str,
 
 
 def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predicted, player=None, wtrack=None,
-          adv=None) -> dict:
+          adv=None, perf=None) -> dict:
     """`run_shadow`'s loop (its docs), with the HUD (``hud``, or None) and the W display (``wtrack``, or None)
     told of each decision and the free kills ``choose`` took (``taker``, the `take.Taker` it is, or None) and the
     search's decisions (``player``, the `search.Player` inside ``choose``, or None) recorded.
@@ -2036,6 +2051,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     # wrong then is the pause loop's to explain or `lost_run`'s to say, never a report that closes the game (`fail`).
     in_hand = False
     tracked = -1  # the decision the W display was last told of
+    w_last = (-1, None)  # that decision and its point (`wtrack.decision`), for the performer's gate
     relost = None  # why the agent is still lost after an adoption that did not explain the game (`_Adopted`)
     confirm_auto = False  # the next step of the env's own is the first after an adoption under the human's hand
     probed = -1  # the decision of the last request under autoplay (`probe`: once a decision)
@@ -2135,7 +2151,8 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                     # stops saying so. (Under the human's hand a refusal is the pause loop's, as ever.)
                     del hazards[n_hazards:]
                     return refusal(x, cmd, kind)
-                if job.get("pause") and not by_human and (kind in ("CARD_CHOICE", "CARD_REWARD") or x.startswith("potion")):
+                if job.get("pause") and perf is None and not by_human and \
+                        (kind in ("CARD_CHOICE", "CARD_REWARD") or x.startswith("potion")):
                     # For a watcher: hold card choice screens (and potions) on screen a moment.
                     link.log(f"pausing {job['pause']} s before {cmd!r} at {kind}")
                     time.sleep(float(job["pause"]))
@@ -2152,6 +2169,8 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                     if sh.actions and eng["room"]["phase"] == "COMBAT" and not basically_dead(eng) else None
                 soul.before(eng, msg, getattr(link, "t_recv", None))
                 shown = msg.get("game_state")  # the game's state the command (or the click) was made at
+                # (The network's action's own input, not an env auto-step behind it: `discovery_replay`'s same test.)
+                own_input = not by_human and action_start is not None and sh.replica.step == action_start
                 if by_human:
                     # The human's click: nothing to send. The game's message after it is here already; the first of two
                     # clicks reported as one state has none (``unseen``: nothing to compare until the second's).
@@ -2246,6 +2265,9 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                     step["search"] = searched
                     searched = None
                 steps.write(json.dumps(step) + "\n")
+                if perf is not None:
+                    # (Settled and compared: the director's "the game has caught up" for this input.)
+                    perf.stepped(step, msg, own=own_input)
                 if recent is not None:
                     try:  # (the log panel is for reading: never the run's problem)
                         recent.command(cmd, shown, note)
@@ -2312,6 +2334,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             if wtrack is not None and tracked != decision_index(sh):
                 point = wtrack.decision(sh)  # (a map selection screen's W, a turn start's V; reads the shadow only, never raises)
                 tracked = decision_index(sh)  # (once a decision: the key pressed while the agent thought comes back here)
+                w_last = (tracked, point)  # (the performer's: this decision's win estimate, if it has one)
                 if point is not None and point.get("kind") == "map" and recent is not None and adv is not None:
                     try:  # (the floor just left has its win probability now: the log panel tells it)
                         adv.rooms(recent.rows(_floor_wins(wtrack)))
@@ -2346,6 +2369,8 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                     pending = []  # (the key pressed during the probe's polls: the decision is the human's)
                     continue
             n_rec = len(player.records) if player is not None else 0
+            if perf is not None:
+                perf.thinking(d, sh.replica.kind)  # (the director's filler clock starts here: a search can take minutes)
             thought = time.monotonic()
             try:
                 a = choose(sh)
@@ -2354,9 +2379,22 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             # For a watcher: the network's action the autoplay's delay after its previous one (`advisor.Pace`; the
             # game's own delay, its [ and ] keys, from the decision's message), once per action. Before the look below:
             # a key pressed during the wait gives the decision to the human, as one pressed while the agent thought does.
-            if pace.wait(msg) > 0 and not paced[0]:
+            # Under the performer its director is the one clock: no delay of the launch's or the mod's keys on top.
+            if perf is None and pace.wait(msg) > 0 and not paced[0]:
                 (out / "paced").touch()  # (launch: a run slowed down for watching takes a watcher's time)
                 paced[0] = True
+            if perf is not None:
+                # Ghostlight's gate: the decision is held until the director's "go" (its narration's cue word). The game
+                # stands at its decision meanwhile, as through a full search's minutes; the key check below then reads a
+                # P pressed during the hold. Nothing is translated, held or sent yet, so the clocks of the soul race, the
+                # pile resets and Secret Portal's gate all start after the release.
+                if not paced[0]:
+                    (out / "paced").touch()  # (launch: a performed run takes a watcher's time)
+                    paced[0] = True
+                perf.gate(sh, msg, a, decision=d,
+                          took=taker.last(sh) if taker is not None else None,
+                          search=player.records[-1] if player is not None and len(player.records) > n_rec else None,
+                          win=w_last[1] if w_last[0] == d else None)
             if adv is not None and time.monotonic() - thought > THOUGHT:
                 # The key pressed while the agent thought (a search's seconds): the decision is the human's, not this action's.
                 now = state_message()
@@ -2365,6 +2403,8 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 if not autoplay(now):
                     if taker is not None and taker.last(sh) is not None:
                         taker.taken.pop()
+                    if perf is not None:
+                        perf.event("cancelled", decision=d, why="the human took the decision (P)")
                     msg, pending = now, []
                     continue
             took = taker.last(sh) if taker is not None else None
@@ -2412,6 +2452,10 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             link.log(f"recover: following the game again at decision {decision_index(sh)} ({sh.replica.kind})"
                      + (f", the env's auto chain to send: {pending}" if pending else "")
                      + (f"; still lost: {relost}" if relost else ""))
+            if perf is not None:
+                # (A refusal's resync, a recovery: the last decision the director narrated may never have reached the
+                # game; the next gate is the decision made again.)
+                perf.event("resync", decision=decision_index(sh), kind=sh.replica.kind, lost=relost)
             continue
 
 
