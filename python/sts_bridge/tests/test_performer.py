@@ -333,6 +333,37 @@ class GateCase(unittest.TestCase):
         result = run.join()
         self.assertTrue(result["ok"], result)
 
+    def test_on_lost_go_does_not_pay_a_slow_refused_connect_at_every_decision(self):
+        # Windows answers a connect to a closed loopback port only after about 2 s (Linux at once). Emulated here on
+        # every system: a refused connect takes min(timeout, 2 s). Before the fix every unpaced decision paid it, and
+        # an act took minutes (found on MSI2, 2026-12-12).
+        real = performer.socket.create_connection
+        attempts = []
+
+        def windows_like(addr, timeout=None, *a, **kw):
+            t0 = time.monotonic()
+            try:
+                return real(addr, timeout, *a, **kw)
+            except ConnectionRefusedError:
+                time.sleep(max(0.0, min(timeout or 2.0, 2.0) - (time.monotonic() - t0)))
+                raise
+            finally:
+                attempts.append(time.monotonic())
+
+        performer.socket.create_connection = windows_like
+        try:
+            d, run, dec = self.held_run(2, performer_on_lost="go")
+            lost = time.monotonic()
+            d.close()
+            result = run.join(60.0)
+            took = time.monotonic() - lost
+        finally:
+            performer.socket.create_connection = real
+        self.assertTrue(result["ok"], result)
+        retries = [t for t in attempts if t >= lost]
+        # (at most one attempt per RECONNECT, plus the first)
+        self.assertLessEqual(len(retries), took / performer.RECONNECT + 2, (len(retries), round(took, 1)))
+
     # ---- stopping -------------------------------------------------------------------------------------------------
     def test_a_stop_while_held_ends_the_run_without_playing_the_decision(self):
         d, run, dec = self.held_run(4)

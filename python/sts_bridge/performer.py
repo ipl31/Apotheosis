@@ -70,7 +70,11 @@ import time
 import uuid
 
 PROTOCOL = 2
-RECONNECT = 2.0  # seconds between reconnection attempts while a decision is held
+RECONNECT = 2.0  # seconds between reconnection attempts while a decision is held (and, on_lost go, between gates)
+# A reconnection's connect timeout. The director is on this machine: a listening one answers at once. Windows answers
+# a connect to a closed loopback port only after about 2 s (it retries the SYN), where Linux refuses at once; without
+# this bound every unpaced decision of ``on_lost go`` cost those 2 s.
+RECONNECT_TIMEOUT = 0.5
 HEARTBEAT = 2.0  # seconds between the agent's heartbeats while a decision is held
 POLL = 0.25  # the gate's wake-up: the director's answers, the heartbeat, the game's closure
 SILENCE = 10.0  # a director that sends heartbeats and then none for this long is lost (``performer_silence``)
@@ -225,12 +229,13 @@ class Performer:
         self.stop_why: str | None = None  # the director's ``stop``, once it came
         # `agent.run_shadow` sets it: () -> (decision, masked logits) of the network's own last pass, or None.
         self.logits_of = None
-        self._connect()  # (the first connection must succeed: `agent.run_shadow` stops the run otherwise)
+        self.retry_at = 0.0  # on_lost go: no reconnection attempt before this (`time.monotonic`), across gates
+        self._connect(timeout=5.0)  # (the first connection must succeed: `agent.run_shadow` stops the run otherwise)
 
     # ---- the wire ------------------------------------------------------------------------------------------------
-    def _connect(self) -> None:
+    def _connect(self, timeout: float = RECONNECT_TIMEOUT) -> None:
         self.close_socket()
-        s = socket.create_connection(self.addr, timeout=5.0)
+        s = socket.create_connection(self.addr, timeout=timeout)
         s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.sock, self.buf, self.heard_hb, self.heard_at = s, b"", False, time.monotonic()
         self._send({"type": "hello", "protocol": PROTOCOL, **self.run, "on_lost": self.on_lost, "pid": os.getpid(),
@@ -362,6 +367,10 @@ class Performer:
                 now = time.monotonic()
                 try:
                     if self.sock is None:
+                        if self.on_lost == "go" and now < self.retry_at:
+                            # (lost a moment ago: play on unpaced without another attempt yet)
+                            self.released = rec["id"]
+                            return GO
                         if now < retry_at:
                             time.sleep(min(POLL, retry_at - now))
                             continue
@@ -388,6 +397,7 @@ class Performer:
                     self.close_socket()
                     if self.on_lost == "go":
                         self.link.log(f"performer: the director is gone ({e}): decision {decision} goes unpaced")
+                        self.retry_at = time.monotonic() + RECONNECT
                         self.released = rec["id"]
                         return GO
                     if not told:
