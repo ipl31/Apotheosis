@@ -228,6 +228,7 @@ class Link:
         self.t_recv: float | None = None  # the wall clock when the last message arrived (`SoulRace`)
         self.inbox: queue.Queue = queue.Queue()
         self.canons: dict[int, tuple[dict, dict]] = {}
+        self.eof = threading.Event()  # the game closed stdin (`closed`: the performer's gate looks while it holds)
         threading.Thread(target=self._read, name="link", daemon=True).start()
 
     def _read(self) -> None:
@@ -236,9 +237,15 @@ class Link:
                 line = sys.stdin.readline()
             except Exception:  # noqa: BLE001 - a read that fails ends the run as a closed stdin does, never a hang
                 line = ""
+            if not line:
+                self.eof.set()
             self.inbox.put((time.monotonic(), line))
             if not line:
                 return
+
+    def closed(self) -> bool:
+        """Whether the game closed stdin (read or not yet): `sts_bridge.performer`'s gate ends its hold on it."""
+        return self.eof.is_set()
 
     def log(self, msg: str) -> None:
         self.log_file.write(f"[{time.monotonic() - self.t0:8.2f}] {msg}\n")
@@ -571,6 +578,7 @@ def run_shadow(job: dict, link: Link) -> dict:
     full = stop == "none"
     final_act = bool(job.get("final_act", False))
     take = policy == "net" and bool(job.get("take_free_kills", False))
+    seen_logits: list = [None]  # under the performer: (decision, masked logits) of the network's last pass
     env_base = job.get("env_config")  # a replay job may carry the env config its actions were recorded under
     if policy == "net" and final_act:
         from .net import heart_run_refusal
@@ -581,7 +589,7 @@ def run_shadow(job: dict, link: Link) -> dict:
     if policy == "net":
         # G4: the trained network, greedy (``Net.greedy``'s tie rule: notes/design.md), in
         # numpy, under the env config its run trained with (``agent.json``).
-        from .net import Net, model_files
+        from .net import Net, greedy_action, model_files
 
         net = Net.load(job["model"])
         meta = json.loads(model_files(job["model"])[0].read_text())
@@ -595,6 +603,14 @@ def run_shadow(job: dict, link: Link) -> dict:
 
         def choose(sh) -> int:
             return int(net.greedy(sh.observation(), sh.mask()))
+
+        if job.get("performer"):
+            # Ghostlight (`sts_bridge.performer`): the same action (`Net.greedy` is `greedy_action` of these logits),
+            # with the pass's logits kept for the decision's probabilities, which then cost no second pass.
+            def choose(sh) -> int:  # noqa: F811
+                z = net.logits(sh.observation(), sh.mask())
+                seen_logits[0] = (decision_index(sh), z)
+                return int(greedy_action(z))
 
         logits = net.logits
     else:
@@ -731,6 +747,7 @@ def run_shadow(job: dict, link: Link) -> dict:
 
         try:
             perf = perf_from_job(job, net if policy == "net" else None, link)
+            perf.logits_of = lambda: seen_logits[0]
         except Exception:  # noqa: BLE001
             link.log("performer: cannot start: " + traceback.format_exc())
             if player is not None:
@@ -2391,10 +2408,17 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 if not paced[0]:
                     (out / "paced").touch()  # (launch: a performed run takes a watcher's time)
                     paced[0] = True
-                perf.gate(sh, msg, a, decision=d,
-                          took=taker.last(sh) if taker is not None else None,
-                          search=player.records[-1] if player is not None and len(player.records) > n_rec else None,
-                          win=w_last[1] if w_last[0] == d else None)
+                verdict = perf.gate(sh, msg, a, decision=d,
+                                    took=taker.last(sh) if taker is not None else None,
+                                    search=player.records[-1] if player is not None and len(player.records) > n_rec else None,
+                                    win=w_last[1] if w_last[0] == d else None, think_s=time.monotonic() - thought)
+                if verdict == "closed":
+                    return report("the game closed stdin")  # (while the decision was held: as at any other read)
+                if verdict != "go":
+                    # The director's stop: the held decision is not played and the run ends here, on purpose (no
+                    # divergence report: nothing diverged).
+                    return {"ok": False, "class": "performer", "why": perf.stop_why or "the director stopped the run",
+                            "decisions": d, "stopped": True}
             if adv is not None and time.monotonic() - thought > THOUGHT:
                 # The key pressed while the agent thought (a search's seconds): the decision is the human's, not this action's.
                 now = state_message()

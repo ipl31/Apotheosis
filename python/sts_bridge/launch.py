@@ -1111,6 +1111,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--advise", action="store_true",
                     help="start the run with you playing (the advisor's key, P, gives it to the network); raises the "
                          f"default --timeout to {ADVISE_TIMEOUT:.0f} s")
+    ap.add_argument("--performer", metavar="HOST:PORT", default=None,
+                    help="Ghostlight (sts_bridge.performer): an outside director on this machine decides when each of "
+                         "the network's decisions is played. The agent connects to it over TCP and holds every decision "
+                         "until the director releases it. Off by default: the agent plays as ever")
+    ap.add_argument("--performer-on-lost", choices=("hold", "go"), default="hold",
+                    help="with --performer, when the director is lost: hold the decision and reconnect (the default), or "
+                         "go on playing unpaced until it is back")
+    ap.add_argument("--performer-silence", type=float, default=None, metavar="SECONDS",
+                    help="with --performer: a director that sends heartbeats and then none for this long is lost "
+                         "(default: sts_bridge.performer.SILENCE)")
     ap.add_argument("--recover", action=argparse.BooleanOptionalAction, default=None,
                     help="the recovery after losing track (sts_bridge.recover; the bridge mod's version 20): the agent asks "
                          "the game for its state and follows on from it. Default: on while you play (with the advisor), "
@@ -1279,6 +1289,12 @@ def main(argv: list[str] | None = None) -> int:
         "actions": _actions(args.actions),
         "out": str(out),
     }
+    if args.performer:
+        # Ghostlight's gate (sts_bridge.performer); left out without --performer: the agent of before.
+        job["performer"] = args.performer
+        job["performer_on_lost"] = args.performer_on_lost
+        if args.performer_silence is not None:
+            job["performer_silence"] = args.performer_silence
     if character != "ironclad":
         job["character"] = character  # the class the game starts and the shadow plays; left out for the Ironclad, as before
     if args.stop == "none":
