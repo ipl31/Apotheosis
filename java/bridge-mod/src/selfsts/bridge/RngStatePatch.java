@@ -94,9 +94,12 @@ public class RngStatePatch {
    * by its {@code [} and {@code ]} keys (the agent waits it out between the network's actions; 2026-12-08). 23 the
    * main menu's Continue pressed once under {@code -Dselfsts.continue=on} ({@link ContinuePress}: a resumed run, the
    * bridge's {@code --resume}; nothing else changes), and this number in the jar ({@code selfsts/bridge/VERSION},
-   * written by build.sh) so that the launcher can tell an older jar before the game starts (2026-12-09).
+   * written by build.sh) so that the launcher can tell an older jar before the game starts (2026-12-09). 24 the
+   * reward screen's overlay cancel button as CommunicationMod's cancel command, {@code skip} ({@link
+   * CombatRewardCancelPatch}: Cauldron's, Orrery's and Tiny House's screens in a shop, which 1.2.1 left without a way
+   * out but {@code proceed}'s, to the map; 2026-12-13).
    */
-  public static final int VERSION = 23;
+  public static final int VERSION = 24;
 
   public static java.util.HashMap<String, Object> Postfix(java.util.HashMap<String, Object> __result) {
     // The recovery's side value shop_seen: the shop screen is looked for at every message built, as at every

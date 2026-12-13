@@ -15,7 +15,8 @@ import javassist.CtMethod;
  * compile there; and PortalGatePatch's editor against the game jar: getShrine's read of playtime
  * (the Secret Portal gate) is routed through PortalGatePatch.gate, exactly one edit; and SoulsReport's three
  * reflected fields exist in the game jar with their types; and version 20's shared classes' (selfsts.canon.Dumpable,
- * Extras) reflected fields and the effect classes Dumpable names ({@link #canon}). Usage: java
+ * Extras) reflected fields and the effect classes Dumpable names ({@link #canon}); and version 24's CombatRewardCancelPatch:
+ * the three ChoiceScreenUtils methods it patches ({@link #rewardCancel}). Usage: java
  * AnchorCheck GAME_JAR PATCH_CLASSES COMMUNICATION_MOD_JAR. Exit 1 on any failure.
  */
 public class AnchorCheck {
@@ -110,7 +111,40 @@ public class AnchorCheck {
     }
     System.out.println("deck panel: " + (intents ? "AbstractMonster's four intent-drawing methods and intentAngle found" : "FAILED"));
     boolean canon = canon(pool, a[0]);
-    System.exit(ok && portal && souls && intents && canon ? 0 : 1);
+    boolean cancel = rewardCancel(pool);
+    System.exit(ok && portal && souls && intents && canon && cancel ? 0 : 1);
+  }
+
+  /**
+   * Version 24's CombatRewardCancelPatch: the three ChoiceScreenUtils methods it patches, each static and taking the
+   * screen type alone, with the return type its Prefix gives, and COMBAT_REWARD among the screen types.
+   */
+  static boolean rewardCancel(ClassPool pool) throws Exception {
+    boolean ok = true;
+    CtClass csu = pool.get("communicationmod.ChoiceScreenUtils");
+    String type = "Lcommunicationmod/ChoiceScreenUtils$ChoiceType;";
+    String[][] methods = {{"isCancelButtonAvailable", "Z"}, {"getCancelButtonText", "Ljava/lang/String;"},
+                          {"pressCancelButton", "V"}};
+    for (String[] m : methods) {
+      try {
+        CtMethod method = csu.getMethod(m[0], "(" + type + ")" + m[1]);
+        if (!javassist.Modifier.isStatic(method.getModifiers())) {
+          ok = false;
+          System.out.println("reward cancel: ChoiceScreenUtils." + m[0] + " is not static");
+        }
+      } catch (Exception e) {
+        ok = false;
+        System.out.println("reward cancel: no ChoiceScreenUtils." + m[0] + "(ChoiceType) returning " + m[1] + ": " + e);
+      }
+    }
+    try {
+      pool.get("communicationmod.ChoiceScreenUtils$ChoiceType").getField("COMBAT_REWARD");
+    } catch (Exception e) {
+      ok = false;
+      System.out.println("reward cancel: no ChoiceType.COMBAT_REWARD: " + e);
+    }
+    System.out.println("reward cancel: " + (ok ? "ChoiceScreenUtils' three cancel methods and COMBAT_REWARD found" : "FAILED"));
+    return ok;
   }
 
   /**

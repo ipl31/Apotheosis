@@ -55,6 +55,10 @@
 #   Ironclad's save (the button's own effect: a resumed run, python/sts_bridge/launch.py --resume, whose save launch puts
 #   in the game folder's saves/). The version is also written into the jar (selfsts/bridge/VERSION, from
 #   RngStatePatch.VERSION) so that the launcher refuses an older jar before the game starts (gamedir.mod_version).
+# - CombatRewardCancelPatch (version 24, 2026-12-13): CommunicationMod 1.2.1's cancel command on the reward screen while
+#   its overlay cancel button shows (a labelled screen: Cauldron, Orrery, Tiny House), listed as `skip` and pressed as the
+#   button's click; 1.2.1 offered none there (CommunicationMod's later, unreleased fix offers the same). AnchorCheck checks
+#   the three methods it patches.
 # - The launcher (2026-12-02): `selfsts.launch.Launch` (src/selfsts/launch), in a jar of its own, SelfStsLaunch.jar
 #   (installed as ext-tools/lib/SelfStsLaunch.jar): it points ModTheSpire at the game's jar and the mods' folder where
 #   they are and calls its Loader, so the bridge links nothing (python/sts_bridge/launch.py jvm_command). Not a mod and
